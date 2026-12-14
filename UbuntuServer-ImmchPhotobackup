@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+# Ubuntu + Immich weekly update
+# Runs as root via systemd
+
+IMMICH_DIR="/opt/immich"
+LOG_FILE="/var/log/weekly-update.log"
+
+exec >> "$LOG_FILE" 2>&1
+
+echo "========================================"
+echo "Update started: $(date)"
+echo "========================================"
+
+if [[ "$EUID" -ne 0 ]]; then
+    echo "ERROR: Must run as root."
+    exit 1
+fi
+
+# Prevent overlapping executions
+exec 9>/run/weekly-update.lock
+flock -n 9 || {
+    echo "Another update is running."
+    exit 1
+}
+
+# Ubuntu updates
+echo "Updating Ubuntu packages..."
+
+export DEBIAN_FRONTEND=noninteractive
+export NEEDRESTART_MODE=a
+
+apt-get update
+apt-get -y \
+    -o Dpkg::Options::="--force-confdef" \
+    -o Dpkg::Options::="--force-confold" \
+    full-upgrade
+
+apt-get -y autoremove --purge
+apt-get autoclean
+
+echo "Ubuntu updates completed."
+
+# Immich updates
+echo "Updating Immich..."
+
+if [[ ! -f "$IMMICH_DIR/docker-compose.yml" &&
+      ! -f "$IMMICH_DIR/compose.yml" &&
+      ! -f "$IMMICH_DIR/compose.yaml" ]]; then
+    echo "ERROR: Immich Compose file not found."
+    exit 1
+fi
+
+cd "$IMMICH_DIR"
+
+docker compose config --quiet
+docker compose pull
+docker compose up -d
+
+echo "Immich update completed."
+
+docker compose ps
+
+echo "========================================"
+echo "Update finished: $(date)"
+echo "Rebooting server in 1 minute..."
+echo "========================================"
+
+# Reboot regardless of logged-in users
+shutdown -r +1 "Weekly Ubuntu and Immich maintenance"
