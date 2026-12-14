@@ -1,0 +1,76 @@
+#!/bin/bash
+set -Eeuo pipefail
+
+# Configuration
+KUMA_DIR="/opt/uptime-kuma"
+LOG_DIR="/var/log/server-maintenance"
+LOG_FILE="$LOG_DIR/maintenance-$(date +%F).log"
+LOCK_FILE="/run/lock/weekly-maintenance.lock"
+
+mkdir -p "$LOG_DIR"
+
+exec >> "$LOG_FILE" 2>&1
+
+echo "=================================="
+echo "Maintenance started: $(date)"
+echo "=================================="
+
+# Prevent overlapping executions
+exec 9>"$LOCK_FILE"
+if ! flock -n 9; then
+    echo "Another maintenance job is running."
+    exit 1
+fi
+
+# Require root
+if [[ "$EUID" -ne 0 ]]; then
+    echo "ERROR: Run as root."
+    exit 1
+fi
+
+# Update Ubuntu
+echo "[1/5] Updating package lists..."
+apt-get update
+
+echo "[2/5] Installing all available updates..."
+DEBIAN_FRONTEND=noninteractive \
+apt-get -y -o Dpkg::Options::="--force-confold" upgrade
+
+echo "[3/5] Installing dependency-changing upgrades..."
+DEBIAN_FRONTEND=noninteractive \
+apt-get -y -o Dpkg::Options::="--force-confold" dist-upgrade
+
+echo "[4/5] Removing unnecessary packages..."
+DEBIAN_FRONTEND=noninteractive apt-get -y autoremove
+
+# Update Uptime Kuma
+echo "[5/5] Updating Uptime Kuma..."
+
+if [[ -f "$KUMA_DIR/compose.yaml" ||
+      -f "$KUMA_DIR/docker-compose.yml" ||
+      -f "$KUMA_DIR/docker-compose.yaml" ]]; then
+
+    if command -v docker >/dev/null 2>&1; then
+        cd "$KUMA_DIR"
+
+        docker compose pull
+        docker compose up -d --force-recreate
+
+        echo "Uptime Kuma Docker Compose update complete."
+    else
+        echo "WARNING: Docker not installed."
+    fi
+else
+    echo "WARNING: Uptime Kuma Compose file not found."
+fi
+
+# Check reboot requirement
+if [[ -f /var/run/reboot-required ]]; then
+    echo "WARNING: Server reboot required."
+else
+    echo "No reboot required."
+fi
+
+echo "=================================="
+echo "Maintenance finished: $(date)"
+echo "=================================="
